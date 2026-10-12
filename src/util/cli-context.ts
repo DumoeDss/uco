@@ -5,6 +5,7 @@ import process from 'node:process';
 import { Command } from 'commander';
 import { RestTransport, type UnityCoTransport } from '../transport/index.js';
 import { resolveConnection, type Resolved } from '../config/resolve.js';
+import { resolveProjectRoot } from '../config/project-root.js';
 import { printError, printInfo, printResult, type OutputContext } from './output.js';
 import { CliError, TransportError } from './errors.js';
 import { toolPayloadRecords } from './tool-payload.js';
@@ -49,12 +50,25 @@ export interface CommandContextOverrides {
 }
 
 export function buildContext(opts: GlobalOptions): CommandContext {
-  const projectPath = opts.project ?? defaultProjectPathFromCwd();
+  const project = resolveProjectRoot(process.cwd(), opts.project);
   const resolved = resolveConnection({
-    projectPath,
+    projectPath: project.projectPath,
     url: opts.url,
     token: opts.token,
   });
+
+  if (project.discoveredFrom !== undefined) {
+    // Say it out loud: silently connecting to a parent project when the user
+    // ran from a subdirectory would be its own kind of surprise
+    // (uco-cocli-nested-working-directory-20260922). stderr only, so the JSON
+    // payload on stdout stays machine-parseable. This branch fires only when
+    // the command already intends to dial the bridge; it never adds noise to
+    // commands that do not connect.
+    process.stderr.write(
+      `uco: cwd ${project.discoveredFrom} is not a Unity project; using ${project.projectPath} ` +
+      '(found by walking up). Pass --project to override.\n',
+    );
+  }
 
   const timeoutMs = parseTimeout(
     opts.timeoutMs ?? opts.timeout,
@@ -198,6 +212,19 @@ export function runCommand<TArgs extends unknown[]>(
       }
     } catch (err) {
       printError(ctx.output, err);
+      // A refused connection is the symptom the nested-cwd report actually hit
+      // (uco-cocli-nested-working-directory-20260922). When the project path we
+      // dialled is not a Unity project at all, say why the port was probably
+      // wrong instead of leaving a bare transport error.
+      if (err instanceof TransportError && err.kind === 'connection-refused'
+        && ctx.resolved.source === 'deterministic' && !ctx.resolved.projectIsUnityProject) {
+        process.stderr.write(
+          `uco: ${ctx.resolved.projectPath} is not a Unity project (no Assets/ and ` +
+          'ProjectSettings/ProjectVersion.txt, and none found in any parent directory), ' +
+          'so the deterministic port was derived from the wrong directory. ' +
+          'Run from the project root, pass --project <root>, or pass --url.\n',
+        );
+      }
       await exitAfterFlush(transportExitCode(err));
     }
   };
@@ -295,13 +322,6 @@ function mergeGlobalOptions(cmd: Command): GlobalOptions {
     Object.assign(collected, node.opts());
   }
   return collected;
-}
-
-function defaultProjectPathFromCwd(): string | undefined {
-  // If the CWD looks like a Unity project, use it; otherwise let
-  // resolveConnection() complain.
-  const cwd = process.cwd();
-  return cwd;
 }
 
 function parseTimeout(raw: string | undefined, option: string): number {

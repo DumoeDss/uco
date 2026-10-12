@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0 - 2026-10-12
+
+Version numbers now match the Unity plugin: uco 1.1.0 ships plugin 1.1.0.
+Earlier releases were offset (uco 1.0.11 / plugin 1.0.8) because 1.0.5 and
+1.0.6 were CLI-only, which made support conversations harder than it needed
+to be. Nothing about the pairing changes — the vendored plugin has always
+matched the tarball.
+
+- **Nested-working-directory routing fixed.** The CLI took the working
+  directory as the project path verbatim, so a command run from a
+  subdirectory (`ElectronShell/live-ui`) derived a different deterministic
+  port from the same repository and failed with a bare
+  `transport-connection-refused`, while the identical command from the
+  repository root worked. The CLI now walks up to the nearest ancestor Unity
+  project (`Assets/` plus `ProjectSettings/ProjectVersion.txt`) and says so on
+  stderr, or names the real problem when there is no project anywhere above
+  (UmaViewer issue cocli-nested-working-directory-20260922). An explicit
+  `--project` is still honoured exactly as given.
+- **The vendored plugin is 1.1.0**, carrying the fixes for
+  uco-build-dispatch-timeout-20260921, uco-confirmation-reload-20260921, and
+  uco-editor-operation-file-replace-20260922. The generated tool catalog and
+  its TypeScript command surface were regenerated to match.
+
 ## 1.0.11 - 2026-09-24
 
 - Add compact, reference, and automatic result views for large read-only Unity

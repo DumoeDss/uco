@@ -187,7 +187,6 @@ export const DEFAULT_DISABLED_TOOLS: readonly string[] = [
   "assets-delete",
   "assets-move",
   "console-clear-logs",
-  "editor-application-get-state",
   "editor-application-set-state",
   "editor-execute-menu-item",
   "editor-selection-get",
@@ -622,7 +621,7 @@ export function registerGeneratedTools(program: Command): void {
     const cmd = program
       .command("build-player")
       .description("Start a Unity player build for the requested target platform and return a poll-able BuildJobInfo.");
-    cmd.addOption(new Option("--buildOptions <int>", "Build options bitmask. 0=None, 1=Development, 2=AutoRunPlayer, 4=ShowBuiltPlayer, 8=ScriptsOnlyBuild. Default 0.").argParser(coerceInteger));
+    cmd.addOption(new Option("--buildOptions <int>", "Build options bitmask of UnityEditor.BuildOptions: 0=None, 1=Development, 4=AutoRunPlayer, 8=ShowBuiltPlayer, 16=BuildAdditionalStreamedScenes, 32=AcceptExternalModificationsToPlayer, 64=InstallInBuildFolder, 128=CleanBuildCache, 256=ConnectWithProfiler, 512=AllowDebugging, 32768=BuildScriptsOnly. Default 0. Note: 8 is ShowBuiltPlayer, not Scripts-Only; use 32768 for BuildScriptsOnly.").argParser(coerceInteger));
     cmd.addOption(new Option("--buildTarget <string>", "Target platform: 'StandaloneWindows64' | 'StandaloneOSX' | 'StandaloneLinux64' | 'Android' | 'iOS' | 'WebGL'.").makeOptionMandatory(true));
     cmd.addOption(new Option("--outputPath <string>", "Output path. Default 'Builds/{target}/{productName}'."));
     cmd.addOption(new Option("--scenes <json>", "Override scenes list (project-relative .unity paths). Default uses EditorBuildSettings.scenes.").argParser(coerceJson));

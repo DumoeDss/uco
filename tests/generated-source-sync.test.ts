@@ -42,7 +42,10 @@ const GENERATED_NAME_DIGEST = '53c657751874ecc1824372edbf01062f12f932f1710176baf
 // (build-scene-list/instance-get-current/tools-list-groups/graphics-*).
 // Metadata is checked separately so one scheduling annotation cannot conceal
 // schema churn.
-const GENERATED_NON_METADATA_DIGEST = '7b9ae638662802c9513b226e8626d9f659ef999093098d948f23dbb5a6fc326d';
+// 1.1.0 moves this digest: the build-player `buildOptions` description now lists
+// the real UnityEditor.BuildOptions values (8=ShowBuiltPlayer, 32768=BuildScriptsOnly)
+// instead of three wrong ones (uco-build-dispatch-timeout-20260921).
+const GENERATED_NON_METADATA_DIGEST = 'a7e29592040ebda121ddc13b8c8b5994e2d420350ee75dbd171cd659c8ace9c5';
 
 function catalog(): ToolCatalogEntry[] {
   return JSON.parse(fs.readFileSync(GENERATED_JSON, 'utf8')) as ToolCatalogEntry[];

@@ -1,6 +1,6 @@
 {
   "name": "@atelierai/uco",
-  "version": "1.0.11",
+  "version": "1.1.0",
   "description": "uco — Unity Copilot CLI. Drive Unity Editor (and runtime game builds) from any AI agent via plain HTTP.",
   "type": "module",
   "bin": {

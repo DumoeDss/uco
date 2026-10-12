@@ -17,6 +17,7 @@ import {
 } from '../utils/launch-error-dismiss.js';
 import { emitProgress } from './progress.js';
 import { redactSensitiveText, redactSensitiveValue } from '../../util/redaction.js';
+import { isUnityProjectDir } from '../../config/project-root.js';
 import type {
   OpenEnvInputs,
   OpenProjectAuthOption,
@@ -52,14 +53,11 @@ export function resolveProjectPath(
  * contains an `Assets/` directory and a
  * `ProjectSettings/ProjectVersion.txt` file. Pure / no I/O beyond
  * `fs.existsSync`.
+ *
+ * Shared with the CLI's cwd discovery (config/project-root.ts) so "is this a
+ * project" has exactly one definition.
  */
-export function isUnityProjectDir(projectPath: string): boolean {
-  const hasAssets = fs.existsSync(path.join(projectPath, 'Assets'));
-  const hasProjectVersion = fs.existsSync(
-    path.join(projectPath, 'ProjectSettings', 'ProjectVersion.txt'),
-  );
-  return hasAssets && hasProjectVersion;
-}
+export { isUnityProjectDir };
 
 function isValidAuth(v: unknown): v is OpenProjectAuthOption {
   return v === 'none' || v === 'required';

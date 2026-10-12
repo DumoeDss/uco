@@ -2508,7 +2508,7 @@
       },
       "properties": {
         "buildOptions": {
-          "description": "Build options bitmask. 0=None, 1=Development, 2=AutoRunPlayer, 4=ShowBuiltPlayer, 8=ScriptsOnlyBuild. Default 0.",
+          "description": "Build options bitmask of UnityEditor.BuildOptions: 0=None, 1=Development, 4=AutoRunPlayer, 8=ShowBuiltPlayer, 16=BuildAdditionalStreamedScenes, 32=AcceptExternalModificationsToPlayer, 64=InstallInBuildFolder, 128=CleanBuildCache, 256=ConnectWithProfiler, 512=AllowDebugging, 32768=BuildScriptsOnly. Default 0. Note: 8 is ShowBuiltPlayer, not Scripts-Only; use 32768 for BuildScriptsOnly.",
           "type": "integer"
         },
         "buildTarget": {
@@ -4734,7 +4734,7 @@
   {
     "description": "Returns available information about 'UnityEditor.EditorApplication'. Use it to get information about the current state of the Unity Editor application. Such as: playmode, paused state, compilation state, etc.",
     "destructiveHint": null,
-    "enabled": false,
+    "enabled": true,
     "executionAffinity": "main-thread",
     "idempotentHint": true,
     "inputSchema": {

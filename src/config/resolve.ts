@@ -8,6 +8,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { generatePortFromDirectory } from './port.js';
+import { isUnityProjectDir } from './project-root.js';
 
 const CONFIG_RELATIVE_PATH = 'UserSettings/uco-config.json';
 // Pre-rename filename (uco 0.3.0): read as a fallback until every project
@@ -38,6 +39,13 @@ export interface Resolved {
   source: 'override' | 'config-custom' | 'deterministic';
   /** Resolved project path (absolute), if any. */
   projectPath: string | undefined;
+  /**
+   * Whether the path we dialled for actually looks like a Unity project. False
+   * means the deterministic port was derived from a directory that is not one,
+   * which is worth naming when the connection is refused
+   * (uco-cocli-nested-working-directory-20260922).
+   */
+  projectIsUnityProject: boolean;
 }
 
 export function resolveConnection(opts: ResolveOptions): Resolved {
@@ -48,12 +56,14 @@ export function resolveConnection(opts: ResolveOptions): Resolved {
       token: opts.token,
       source: 'override',
       projectPath: opts.projectPath ? resolve(opts.projectPath) : undefined,
+      projectIsUnityProject: false,
     };
   }
 
   // 2. Try to load project config.
   if (opts.projectPath) {
     const absProjectPath = resolve(opts.projectPath);
+    const projectIsUnityProject = isUnityProjectDir(absProjectPath);
     const cfg = tryReadConfig(absProjectPath);
 
     if (cfg) {
@@ -63,6 +73,7 @@ export function resolveConnection(opts: ResolveOptions): Resolved {
           token: opts.token ?? cfg.token,
           source: 'config-custom',
           projectPath: absProjectPath,
+          projectIsUnityProject,
         };
       }
     }
@@ -73,6 +84,7 @@ export function resolveConnection(opts: ResolveOptions): Resolved {
       token: opts.token,
       source: 'deterministic',
       projectPath: absProjectPath,
+      projectIsUnityProject,
     };
   }
 
