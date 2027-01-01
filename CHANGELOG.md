@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.1 - 2027-01-02
+
+This CLI patch fixes incorrect Unity Editor detection when multiple projects run on one computer.
+
+- A relative `-projectPath` such as `.` in another Editor is no longer interpreted from the CLI working directory.
+- Discovery ignores Unity asset import workers and handles quoted paths and flags. macOS and Linux also check the process name.
+- For reliable PID detection, launch Unity with an absolute project path. Check the project lock and bridge before starting a new Editor if a relative launch is already running.
+
+The bundled Unity plugin remains at 1.2.0. No plugin upgrade is needed. Windows was tested with real Editor processes. macOS and Linux were covered by simulated process listings.
+
+[Editor discovery details](docs/editor-process-matching.md)
+
 ## 1.2.0 - 2027-01-01
 
 - `update` honors the positional path, `--project` and nested working directories. It reports the actual embedded version and verifies both the plugin and DLLs after refreshing.
