@@ -5,7 +5,7 @@ import { runCommand } from '../../util/cli-context.js';
 import { TransportError } from '../../util/errors.js';
 import { MAX_TIMER_MILLISECONDS, parseBoundedInteger } from '../../util/timeout.js';
 import { generatePortFromDirectory } from '../../config/port.js';
-import { lookupUnityProcess } from '../../devops/utils/unity-process.js';
+import { backgroundLaunchInfo, lookupUnityProcess } from '../../devops/utils/unity-process.js';
 import { resolveProjectArg } from './_helpers.js';
 
 interface StatusOpts {
@@ -48,7 +48,7 @@ export function registerStatus(program: Command): void {
         return {
           projectPath,
           unity: lookup.process
-            ? { running: true, pid: lookup.process.pid }
+            ? { running: true, pid: lookup.process.pid, ...backgroundLaunchInfo(lookup.process) }
             : { running: false, ...(lookup.detectionError !== undefined ? { detectionError: lookup.detectionError } : {}) },
           bridge: {
             resolvedUrl: ctx.resolved.baseUrl,

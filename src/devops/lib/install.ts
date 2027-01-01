@@ -87,25 +87,27 @@ export async function installAll(opts: InstallAllOptions): Promise<InstallAllRes
           );
         }
       }
-      const manifestSpec = pluginSpecToManifestSpec(opts.pluginSource);
-      actions.push({
-        kind: 'patch-manifest',
-        detail: describePluginSpec(opts.pluginSource),
-        target: manifestPath,
-      });
-      if (!dryRun) {
-        const patch = setPluginInManifest(projectPath, manifestSpec, logger);
-        if (patch.removedScopes.length > 0) {
-          warnings.push(
-            `Removed OpenUPM scopes (we ship NuGet DLLs directly): ${patch.removedScopes.join(', ')}`,
-          );
-        }
-        summary.push(`manifest.json -> ${UCO_UNITY_PACKAGE_ID} = ${patch.dependencyValue}`);
-        emitProgress(opts.onProgress, {
-          phase: 'manifest-patched',
-          message: `Patched ${patch.manifestPath}`,
-          manifestPath: patch.manifestPath,
+      if (!opts.preserveResolution) {
+        const manifestSpec = pluginSpecToManifestSpec(opts.pluginSource);
+        actions.push({
+          kind: 'patch-manifest',
+          detail: describePluginSpec(opts.pluginSource),
+          target: manifestPath,
         });
+        if (!dryRun) {
+          const patch = setPluginInManifest(projectPath, manifestSpec, logger);
+          if (patch.removedScopes.length > 0) {
+            warnings.push(
+              `Removed OpenUPM scopes (we ship NuGet DLLs directly): ${patch.removedScopes.join(', ')}`,
+            );
+          }
+          summary.push(`manifest.json -> ${UCO_UNITY_PACKAGE_ID} = ${patch.dependencyValue}`);
+          emitProgress(opts.onProgress, {
+            phase: 'manifest-patched',
+            message: `Patched ${patch.manifestPath}`,
+            manifestPath: patch.manifestPath,
+          });
+        }
       }
 
       // --- Step 1b: Embed mode also needs the package source copied in
@@ -126,7 +128,7 @@ export async function installAll(opts: InstallAllOptions): Promise<InstallAllRes
       // In refresh mode the reset is gated on the plugin surface actually
       // changing; an unchanged refresh leaves the lockfile in place.
       const lockfilePath = path.join(projectPath, LOCKFILE_REL);
-      if (fs.existsSync(lockfilePath) && (opts.refresh !== true || pluginContentChanged)) {
+      if (!opts.preserveResolution && fs.existsSync(lockfilePath) && (opts.refresh !== true || pluginContentChanged)) {
         actions.push({
           kind: 'remove-lockfile',
           detail: 'Delete packages-lock.json so Unity re-resolves on next open',
@@ -259,7 +261,7 @@ export async function installAll(opts: InstallAllOptions): Promise<InstallAllRes
  * refresh mode to gate the lockfile reset and to detect hand-edited drift.
  * Exported for `uco update`'s needs-refresh pre-check (matched-set heal).
  */
-export function pluginSurfaceDiffers(projectPath: string, source: PluginSource): boolean {
+export function pluginSurfaceDiffers(projectPath: string, source: PluginSource, preserveResolution = false): boolean {
   const manifestPath = path.join(projectPath, 'Packages', 'manifest.json');
   if (!fs.existsSync(manifestPath)) return true;
   let manifest: { dependencies?: Record<string, string> };
@@ -277,7 +279,7 @@ export function pluginSurfaceDiffers(projectPath: string, source: PluginSource):
     : source.kind === 'file'
       ? `file:${source.path.replace(/\\/g, '/')}`
       : source.url;
-  if (dependencies[UCO_UNITY_PACKAGE_ID] !== expected) return true;
+  if (!preserveResolution && dependencies[UCO_UNITY_PACKAGE_ID] !== expected) return true;
 
   if (source.kind === 'embed') {
     const embedDest = path.join(projectPath, EMBED_REL);
@@ -413,7 +415,18 @@ function ensureDir(p: string): void {
   }
 }
 
+function copyChangedFile(src: string, dst: string): void {
+  const info = fs.lstatSync(dst, { throwIfNoEntry: false });
+  if (info?.isSymbolicLink()) throw new Error('Refusing to overwrite a linked file: ' + dst);
+  if (info?.isFile() && info.size === fs.statSync(src).size &&
+      fs.readFileSync(src).equals(fs.readFileSync(dst))) return;
+  fs.copyFileSync(src, dst);
+}
+
 function mirrorDirectory(src: string, dst: string): void {
+  if (fs.lstatSync(dst, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error('Refusing to overwrite a linked package directory: ' + dst);
+  }
   ensureDir(dst);
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const sp = path.join(src, entry.name);
@@ -421,7 +434,7 @@ function mirrorDirectory(src: string, dst: string): void {
     if (entry.isDirectory()) {
       mirrorDirectory(sp, dp);
     } else if (entry.isFile()) {
-      fs.copyFileSync(sp, dp);
+      copyChangedFile(sp, dp);
     }
   }
   pruneDirectory(src, dst);
@@ -471,7 +484,7 @@ function stageNugetWithMetaPreservation(src: string, dst: string): void {
       // Preserve existing meta -> keep existing GUID.
       continue;
     }
-    fs.copyFileSync(sp, dp);
+    copyChangedFile(sp, dp);
   }
   removeRenamedFrameworkDlls(dst);
 }

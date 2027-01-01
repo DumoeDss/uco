@@ -38,6 +38,19 @@ afterEach(() => {
 });
 
 describe('secure Unity connection descriptor', () => {
+  it('reuses the migrated descriptor after the first Editor launch', () => {
+    const project = temporaryProject();
+    const config = getOrCreateConfig(project);
+    const current = path.join(project, 'UserSettings', 'uco-config.json');
+    fs.renameSync(descriptorPath(project), current);
+    expect(getOrCreateConfig(project)).toEqual(config);
+    expect(fs.existsSync(descriptorPath(project))).toBe(false);
+    fs.writeFileSync(descriptorPath(project), '{}');
+    writeConfig(project, { ...config, keepConnected: false });
+    expect(readConfig(project)).toEqual({ ...config, keepConnected: false });
+    expect(fs.readFileSync(descriptorPath(project), 'utf8')).toBe('{}');
+  });
+
   it('creates a required-auth default with a 32-byte unpadded base64url token', () => {
     const project = temporaryProject();
     const config = getOrCreateConfig(project);

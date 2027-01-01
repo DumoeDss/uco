@@ -44,7 +44,7 @@ export type ProgressEvent =
       envVars: Record<string, string>;
     }
   | { phase: 'launching-editor'; message: string; editorPath: string; projectPath: string }
-  | { phase: 'editor-launched'; message: string; pid?: number }
+  | { phase: 'editor-launched'; message: string; pid?: number; desktopName?: string }
   | {
       phase: 'launch-errors-dismissed';
       message: string;
@@ -176,6 +176,8 @@ export interface InstallAllOptions {
    * under `Packages/` are reported as warnings (never deleted).
    */
   refresh?: boolean;
+  /** Existing embedded package: refresh files without rewriting the project's resolution graph. */
+  preserveResolution?: boolean;
   /** Skip NuGet DLL staging step. */
   skipNuget?: boolean;
   /** Skip Plugin manifest patch. */
@@ -331,6 +333,8 @@ export type OpenProjectAuthOption = 'none' | 'required';
 export type OpenProjectTransport = 'streamableHttp' | 'stdio';
 
 export interface OpenProjectOptions {
+  /** Optional Windows Unity.exe path, avoiding discovery via Unity Hub. */
+  editorPath?: string;
   /**
    * Path to the Unity project to open. Absolute or relative; defaults
    * to `process.cwd()` if omitted.
@@ -369,6 +373,15 @@ export interface OpenProjectOptions {
    * the owned preflight and passes `UNITY_COPILOT_START_SERVER=false` through.
    */
   startServer?: boolean;
+  /**
+   * Opt-in Windows background mode (`uco open --background`). Launches a
+   * genuine windowed Unity Editor on a new isolated Win32 desktop without
+   * switching the user's interactive desktop, defaults `startServer` to `true`
+   * when unspecified and `keepConnected` to `true`, skips the interactive
+   * launch-error auto-dismiss loop, and never falls back to a normal launch.
+   * Supported on Windows (`win32`) only.
+   */
+  background?: boolean;
   /**
    * If `true` (the default), poll for the Unity Editor's
    * "compile errors at launch" dialog after the editor process has
@@ -449,6 +462,18 @@ export interface OpenProjectSuccess {
    * `editorPid` will be the existing process's PID in that case.
    */
   alreadyRunning?: boolean;
+  /**
+   * `true` when Unity was launched on a new isolated Windows desktop via
+   * `background: true`.
+   */
+  background?: true;
+  /**
+   * Name of the newly created isolated Win32 desktop when launched with
+   * `background: true`.
+   */
+  desktopName?: string;
+  /** Per-launch Editor log for troubleshooting invisible startup dialogs. */
+  backgroundLog?: string;
 }
 
 /** Failed `openProject` outcome. Narrow with `kind === 'failure'`. */

@@ -34,6 +34,7 @@ vi.mock('../src/util/cli-context.js', async () => {
   };
 });
 
+import { ToolCallControlError } from '../src/tool-call-control.js';
 import { registerClose } from '../src/commands/devops/close.js';
 
 const temporaryDirectories: string[] = [];
@@ -80,9 +81,68 @@ describe('safe Editor close regressions', () => {
     expect(mocks.callTool).toHaveBeenCalledWith(
       'editor-application-request-close',
       {},
-      { timeoutMs: 7_000 },
+      expect.objectContaining({ timeoutMs: 7_000, control: expect.objectContaining({
+        expectedPid: 4242,
+      }) }),
     );
-    expect(mocks.waitForExit).toHaveBeenCalledWith(4242, 7_000, expect.any(String));
+    expect(mocks.waitForExit).toHaveBeenCalledWith(4242, expect.any(Number), expect.any(String));
+    expect(mocks.waitForExit.mock.calls[0][1]).toBeLessThanOrEqual(7_000);
+  });
+
+  function requireConfirmation(wrongTool = false) {
+    mocks.callTool.mockImplementationOnce(async (tool, _args, { requestID, control }) => {
+      const confirmation = { planId: 'plan-7', planHash: 'fixture', expiresAtUnixMs: Date.now() + 60000 };
+      throw new ToolCallControlError('confirmation_required', undefined, { details: {
+        confirmationPlan: { ...confirmation, requestID, tool: wrongTool ? 'other' : tool },
+        retryWith: { requestID, control: { ...control, confirm: true, confirmation } },
+      } });
+    });
+  }
+
+  it('requires explicit confirmation without resending or leaking the plan', async () => {
+    requireConfirmation();
+    await expect(program().parseAsync(['node', 'uco', 'close', unityProject()]))
+      .rejects.toMatchObject({ code: 'close-confirmation-required' });
+    expect(mocks.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects mismatched close confirmation', async () => {
+    requireConfirmation(true);
+    await expect(program().parseAsync(['node', 'uco', 'close', unityProject(), '--confirm']))
+      .rejects.toMatchObject({ code: 'close-confirmation-invalid' });
+    expect(mocks.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('observes the target PID through a confirmed close that disconnects before replying', async () => {
+    requireConfirmation();
+    mocks.callTool.mockRejectedValueOnce(new Error('Plugin disconnected before reply'));
+    mocks.waitForExit.mockResolvedValue(true);
+    await program().parseAsync(['node', 'uco', 'close', unityProject(), '--confirm', '--timeout-seconds', '15']);
+    const [pid, budget] = mocks.waitForExit.mock.calls[0];
+    expect(pid).toBe(4242);
+    expect(budget).toBeGreaterThan(1_500);
+    expect(budget).toBeLessThanOrEqual(15_000);
+    expect(mocks.callTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses to confirm after the project PID changes', async () => {
+    requireConfirmation();
+    mocks.findUnityProcess.mockReturnValueOnce({ pid: 4242 }).mockReturnValue({ pid: 4243 });
+    await expect(program().parseAsync(['node', 'uco', 'close', unityProject(), '--confirm']))
+      .rejects.toMatchObject({ code: 'close-confirmation-invalid' });
+    expect(mocks.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends one bound confirmation and still respects unsaved changes', async () => {
+    requireConfirmation();
+    mocks.callTool.mockResolvedValueOnce({ Ok: false, Accepted: false, Blockers: ['dirty'] });
+    await expect(program().parseAsync(['node', 'uco', 'close', unityProject(), '--confirm']))
+      .rejects.toMatchObject({ code: 'close-refused' });
+    const [[, , first], [tool, args, retry]] = mocks.callTool.mock.calls;
+    expect(tool).toBe('editor-application-request-close');
+    expect(args).toEqual({});
+    expect(retry).toMatchObject({ requestID: first.requestID, control: { ...first.control, confirm: true } });
+    expect(mocks.waitForExit).not.toHaveBeenCalled();
   });
 
   it('surfaces saved-or-idle blockers without waiting or terminating the process', async () => {

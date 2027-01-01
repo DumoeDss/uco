@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { platform } from 'os';
 import * as path from 'path';
 import { verbose } from './ui.js';
@@ -7,6 +7,18 @@ export interface UnityProcess {
   pid: number;
   projectPath: string;
   commandLine: string;
+}
+
+/** Identify the per-launch log set by uco. This is a diagnostic hint, not proof of process identity. */
+export function backgroundLaunchInfo(proc: UnityProcess): { background: true; desktopName: string; backgroundLog: string } | undefined {
+  const match = /(?:^|\s)-logFile\s+"([^"]+)"/i.exec(proc.commandLine);
+  if (!match) return undefined;
+  const log = path.win32.normalize(match[1]);
+  const file = /^(uco-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.log$/i.exec(path.win32.basename(log));
+  if (!file || path.win32.dirname(log).toLowerCase() !== path.win32.join(proc.projectPath, 'Logs').toLowerCase()) {
+    return undefined;
+  }
+  return { background: true, desktopName: file[1], backgroundLog: log };
 }
 
 /**
@@ -62,10 +74,9 @@ function listUnityProcesses(): UnityProcessListing {
     let lines: string[];
 
     if (os === 'win32') {
-      const psCommand = `powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='Unity.exe'\\" | Select-Object ProcessId,CommandLine | ForEach-Object { $_.ProcessId.ToString() + '|||' + $_.CommandLine }"`;
-      const output = execSync(
-        psCommand,
-        { encoding: 'utf-8', timeout: 8000, stdio: ['pipe', 'pipe', 'pipe'] }
+      const psCommand = `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "Name='Unity.exe'" | ForEach-Object { $_.ProcessId.ToString() + '|||' + $_.CommandLine }`;
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCommand],
+        { encoding: 'utf-8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
       );
       lines = output.split('\n').filter(l => l.trim().length > 0);
 

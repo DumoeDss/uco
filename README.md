@@ -99,16 +99,20 @@ Every successful install is recorded in `.uco/install-manifest.json` (selected a
 
 ### Updating an installed target
 
-After upgrading the uco package (`npm i -g @atelierai/uco@latest`), refresh everything uco installed into a target:
+Close the target Editor before replacing embedded files. For a CLI older than 1.2.0, upgrade the CLI once first. An npm install alone leaves previously embedded copies in each project untouched.
 
 ```bash
-uco update [target]                 # default target: current directory
-# uco update --dry-run              # print the planned changes without writing
-# uco update --force                # regenerate every recorded agent even when content-identical
-# uco update --skip-unity           # leave the Unity plugin package and NuGet DLL set untouched
+npm install -g @atelierai/uco@latest --registry=https://registry.npmjs.org/
+uco --project ./MyProject --json update --unity-only --dry-run
+uco --project ./MyProject update --unity-only
+uco --project ./MyProject --json update --unity-only --offline --dry-run
 ```
 
-Per the install manifest, `uco update` refreshes every installed agent's Skills and the shared `.uco/agent-runtime` (content-diff driven — no running Unity Editor required, and a live catalog produced by `setup-skills` is never regressed), re-stages the Unity plugin package and NuGet DLL set as one matched set for bundle-sourced installs (so the stale-DLL CS0246 breakage cannot happen through uco), It is idempotent — a second run prints `Already up to date.` — and never onboards agents that were not installed (new agent directories surface only as an advisory pointing at `uco init --agent <id>`). Projects that predate the manifest are migrated automatically on first update.
+With 1.2.0 or later, `uco update --latest --unity-only` checks the official npm registry, installs a newer global CLI when available and runs that exact CLI against the selected project. `--latest --dry-run` reports a pending global upgrade without installing it. Only the new bundle can plan its own file changes. An unreachable registry fails an explicit `--latest` request. Plain `uco update` uses the current local bundle, with a best-effort version advisory. Use `--offline` for no registry request. Project selection is positional path, then `--project`, then the detected root from the current directory.
+
+- `--unity-only` updates the embedded plugin and matching NuGet DLLs, preserving existing embedded package resolution, agent files and user settings. Check `unity.installedVersion`, `unity.bundledVersion` and `unity.versionAfter` in JSON. A second plan should show `unity.status` as `unchanged`. A dry run leaves the on-disk version unchanged.
+- A full update also refreshes recorded Skills and the shared runtime while keeping live catalog content. `--skip-unity` limits the run to the agent side. `--force` refreshes identical content. Legacy file-based embeds can seed a missing install record. A copied record never redirects Unity writes to another checkout.
+- An embedded plugin no longer opens automatic update windows. Manual checks provide the CLI command. Registry installs use OpenUPM, while external Git or local paths stay under their owner's control. A locked project, a downgrade, or failed verification stops the refresh and returns a nonzero exit code.
 
 ### Rebuilding the bundle (distributor)
 
@@ -218,6 +222,28 @@ uco --project ./MyGame gameobject-create --name Player --primitiveType Capsule
 Normal `open` locates and directly launches the Editor, injects the configured bridge connection environment, handles the launch-error dialog, and returns after the OS child emits `spawn`. That is not REST readiness. With explicit `--start-server true`, uco first starts or reuses a uco-owned loopback bridge and waits for its authenticated `/api/health`; only then does it launch Unity with `UNITY_COPILOT_START_SERVER=false`. If that Editor is already running, uco asks you to close and reopen it because a running process cannot receive the new connection environment. `wait-for-ready` still owns full bridge-and-Editor readiness, including `editor-application-get-state`; its timeout is milliseconds.
 
 Direct `uco-server` startup is secure by default: provide `--token` or `UCO_SERVER_TOKEN`. The compatibility opt-out, `--authorization none`, is loopback-only. A non-loopback `--listen-host` additionally requires explicit `--allow-lan`, required authentication, and a non-empty token.
+
+### Windows background Editor for agent sessions
+
+Use `open --background` when an agent needs a live Editor and you want to keep working on your desktop. With the plugin installed, use PowerShell from the project root. Set `$editor` to your installed Unity.exe. The override avoids launching Unity Hub for discovery.
+
+```powershell
+$project = (Get-Location).Path
+$editor = 'D:\Program Files\Unity\6000.5.6f1\Editor\Unity.exe'
+uco --json open $project --background --editor-path $editor
+uco --project $project --json status
+uco --project $project --json ping
+# After the agent has finished, close only the saved, idle session you own.
+uco --project $project --json close $project --confirm --timeout-seconds 90
+```
+
+- Unity runs with graphics and its usual Editor windows on a separate Win32 desktop. The launcher never switches the input desktop. A call that focuses an EditorWindow stays on the background desktop. This is window isolation only. Files, preferences, CPU, GPU, audio and external apps can still be shared. [Microsoft desktop model](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops)
+- This opt-in mode starts or reuses a local authenticated bridge by default and keeps the plugin connected. The launch result has `editorPid`, `desktopName` and `backgroundLog`. The status command recognizes this launch from the per-session log path. Keep the returned PID, check readiness with `wait-for-ready` or `ping`, then use `--expected-pid` for targeted calls. First import can take several minutes. A successful launch does not imply the plugin is ready.
+- Use an already installed and licensed Editor with a working plugin. The mode refuses an open project, an existing Unity lock, failed process enumeration, unsupported platforms, `--no-connect`, `--transport stdio` and `--start-server false`. It never falls back to opening a foreground window. Ordinary `open` works as before. Existing user windows stay where they are.
+- There is no live transfer between desktops. To work interactively, save deliberately, request normal close and reopen without `--background`. The close command can require `--confirm` for one specific plugin confirmation. It still checks Editor blockers and waits for the resolved PID to exit. A reusable bridge may remain available after Unity exits.
+- Hidden modal dialogs can prevent startup or close. No dialog is clicked automatically in this mode. Inspect the reported log and tool errors. Do not launch another copy, delete locks, send keystrokes to the user's desktop or discard an unsaved session. For tasks needing manual dialogs, use a separate test copy or an interactive session at an appropriate time.
+
+The [focus monitor](scripts/measure-background-focus.ps1) can validate this on Windows. Start it in a hidden PowerShell process with `-ProjectPath` and a new empty `-OutputDirectory`. Wait for `ready`, launch the Editor, write the returned PID to `editor.pid`, exercise an in-Editor focus request, close the Editor and create `stop`. In `focus.json` check that hooks were installed, samples were collected, the exact PID matches, `timedOut` is false and `exactTargetEvents` is empty. Other Unity instances are counted separately. The monitor does not capture keystrokes or window titles.
 
 ### Official batch build and test
 

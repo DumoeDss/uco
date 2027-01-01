@@ -13,6 +13,17 @@ node .uco/agent-runtime/scripts/uco.mjs <command> [...args]
 
 If the wrapper is absent or broken, invoke the installed `uco` command or its known checkout directly, then regenerate the bundle.
 
+## Refresh an existing embedded installation
+
+Check `uco --version`. For CLI versions before 1.2.0, upgrade the CLI first when authorized. Save work and close the target Editor before changing plugin files. Use an explicit project path and inspect the version fields.
+
+```bash
+uco --project <project> --json update --unity-only --offline --dry-run
+uco --project <project> --json update --unity-only --offline
+```
+
+Compare `unity.versionAfter` with `unity.bundledVersion`, then repeat the preview and require `unity.status=unchanged`. Use `--latest` in place of `--offline` only when the user wants to update the global CLI from npm. External Git, local and registry sources need their original package manager. On Windows, prefer `uco open <project> --background --editor-path <Unity.exe>` for unattended work. Check for an existing Editor first.
+
 ## Bootstrap sequence
 
 1. Confirm the target contains `Assets/`, `Packages/`, and `ProjectSettings/`.

@@ -11,6 +11,10 @@ Requires a ready project bridge. Use the project-pinned wrapper:
 node .uco/agent-runtime/scripts/uco.mjs <command> [...args]
 ```
 
+## Background agent work on Windows
+
+For a new unattended session with the plugin installed, check `uco open --help` for `--background` and prefer it with `--editor-path <Unity.exe>`. Inspect `status` for the expected PID, background flag and log and verify bridge readiness. Pin calls to this PID with `--expected-pid`. Avoid opening or focusing windows in a user's interactive session. Never close or relaunch their Editor to obtain isolation. Keep a requested background session off the foreground even on launch failure.
+
 ## Preflight and core loop
 
 ```bash

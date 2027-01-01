@@ -1,75 +1,87 @@
-// uco update — refresh everything uco installed into a target, per the
-// install manifest: every agent's entry Skills + the shared agent-runtime
-// (content-diff driven, no running Unity Editor required), the Unity plugin
-// package + NuGet DLL set as one matched set for bundle-sourced installs,
-//
-// Upgrading the uco npm package itself stays `npm i -g uco@latest` —
-// update refreshes only what uco installed. Wraps `devops/lib/update.runUpdate`.
-
+// Project refresh uses this CLI's bundle unless the caller opts into --latest.
 import process from 'node:process';
-import path from 'node:path';
 import { Command } from 'commander';
 import kleur from 'kleur';
 import { runCommand } from '../util/cli-context.js';
-import { runUpdate } from '../devops/lib/update.js';
-import { unwrapResult } from './devops/_helpers.js';
+import { CliError } from '../util/errors.js';
+import { runUpdate, type UpdateSuccess } from '../devops/lib/update.js';
+import { fetchLatestVersion } from '../devops/utils/update-check.js';
+import { isNewerVersion } from '../devops/utils/semver.js';
+import { getUcoVersion, readOrSeedInstallManifest } from '../skills/install-manifest.js';
+import { resolveProjectArg, unwrapResult } from './devops/_helpers.js';
+import { installAndRefresh } from './update-cli.js';
 
 interface UpdateOpts {
   dryRun?: boolean;
   force?: boolean;
   skipUnity?: boolean;
+  unityOnly?: boolean;
+  latest?: boolean;
+  offline?: boolean;
 }
 
 export function registerUpdate(program: Command): void {
   program
     .command('update [target]')
-    .description(
-      'Refresh the uco-installed Skills, shared runtime, and Unity toolchain (matched set) recorded in .uco/install-manifest.json. Default target: current directory. Idempotent — run it after every uco upgrade.',
-    )
+    .description('Refresh installed Skills, shared runtime and the embedded Unity package + DLLs from this CLI. Target: positional path, --project or detected project root.')
+    .option('--latest', 'Check npm and install a newer global @atelierai/uco before refreshing the project')
+    .option('--offline', 'Use the local bundle without checking npm')
     .option('--dry-run', 'Print the planned changes without writing anything')
-    .option('--force', 'Refresh every recorded agent even when content-identical')
+    .option('--force', 'Refresh even when content-identical')
+    .option('--unity-only', 'Refresh only the embedded plugin and DLLs, keeping agent files and package resolution')
     .option('--skip-unity', 'Leave the Unity plugin package and NuGet DLL set untouched')
     .action(function (this: Command, targetArg: string | undefined, opts: UpdateOpts) {
       return runCommand(this, async (ctx) => {
-        const target = path.resolve(targetArg ?? process.cwd());
-        const result = await runUpdate({
-          targetPath: target,
-          dryRun: opts.dryRun === true,
-          force: opts.force === true,
-          skipUnity: opts.skipUnity === true,
-        });
-        const unwrapped = unwrapResult(result);
-
-        // Human pretty-print (suppressed under --json by printResult).
-        if (result.kind === 'success' && !ctx.output.json) {
-          printUpdateSummary(result);
-          return undefined;
+        const target = resolveProjectArg(ctx, targetArg);
+        if (opts.latest && opts.offline) throw new CliError('Cannot combine --latest and --offline.');
+        if (opts.unityOnly && opts.skipUnity) throw new CliError('Cannot combine --unity-only and --skip-unity.');
+        const current = getUcoVersion();
+        let latest: string | undefined;
+        if (!opts.offline) {
+          try {
+            const version = await fetchLatestVersion();
+            if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid stable version');
+            latest = version;
+          } catch (error) {
+            if (opts.latest) throw new CliError('Cannot check npm for the latest uco. ' + String(error), 'update-check');
+          }
         }
-        return unwrapped;
-      })();
+        const newer = latest && isNewerVersion(current, latest) ? latest : undefined;
+        if (opts.latest && newer) {
+          const { manifest } = readOrSeedInstallManifest(target, { persist: false });
+          if (!manifest) throw new CliError('No uco install found at ' + target + '. Run uco init first.');
+          if (opts.dryRun) {
+            return { dryRun: true, targetPath: target, cliVersion: current, latestVersion: newer,
+              plan: 'Install the newer global CLI, then compute project changes from its bundle.' };
+          }
+          return installAndRefresh(newer, target, opts);
+        }
+        const result = await runUpdate({ targetPath: target, ...opts });
+        const unwrapped = unwrapResult(result);
+        if (result.kind !== 'success') return unwrapped;
+        if (newer) result.warnings.push(`uco ${newer} is available on npm. Run uco update --latest to upgrade the global CLI and refresh this project.`);
+        const failure = result.agents.find(a => a.status === 'failed') ?? (result.runtime.status === 'failed' ? result.runtime : undefined);
+        if (failure) throw new CliError('Update incomplete. ' + failure.error, 'update-incomplete', 1, false, unwrapped);
+        if (ctx.output.json) return { ...unwrapped, cliVersion: current, latestVersion: latest };
+        printUpdateSummary(result);
+        return undefined;
+      }, targetArg !== undefined ? { project: targetArg } : undefined)();
     });
 }
-
-type UpdateSuccess = Awaited<ReturnType<typeof runUpdate>> & { kind: 'success' };
 
 function printUpdateSummary(result: UpdateSuccess): void {
   const out = process.stderr;
   const w = (s: string): void => { out.write(s + '\n'); };
 
-  if (result.upToDate) {
-    w(kleur.bold().gray('uco update — Already up to date.'));
-  } else if (result.dryRun) {
-    w(kleur.bold().yellow('uco update — DRY RUN (no files written)'));
-  } else {
-    w(kleur.bold().green('uco update — done'));
-  }
+  if (result.dryRun) w(kleur.bold().yellow('uco update — DRY RUN (no files written)'));
+  else if (result.upToDate) w(kleur.bold().gray('uco update — No managed file changes for this local bundle.'));
+  else w(kleur.bold().green('uco update — done'));
   w(kleur.gray(`  target     : ${result.targetPath}`));
-  if (result.versionBefore !== result.versionAfter) {
-    w(kleur.gray(result.upToDate
-      ? `  uco      : installed by v${result.versionBefore || 'unknown'} — every managed file already matches v${result.versionAfter}, nothing to restamp`
-      : `  uco      : installed by v${result.versionBefore || 'unknown'} → refreshed with v${result.versionAfter}`));
-  } else {
-    w(kleur.gray(`  uco      : v${result.versionAfter}`));
+  w(kleur.gray(`  CLI        : v${result.versionAfter}`));
+  const unity = result.unity;
+  if (unity.installedVersion || unity.status === 'refreshed') {
+    w(`  plugin     : installed ${unity.installedVersion ?? 'unknown'}, bundled ${unity.bundledVersion ?? 'unknown'}` +
+      (result.dryRun ? '' : `, on disk after update ${unity.versionAfter ?? 'unknown'}`));
   }
   if (result.seeded && result.seedAgentIds.length > 0) {
     w(kleur.gray(`  migrated   : seeded the install manifest from ${result.seedAgentIds.join(', ')}`));

@@ -6,8 +6,9 @@ import {
   getProjectEditorVersion,
   launchEditor,
 } from '../utils/unity-editor.js';
+import { launchBackgroundEditor } from '../utils/background-editor.js';
 import { clearCachedEditorPath } from '../utils/editor-cache.js';
-import { findUnityProcess } from '../utils/unity-process.js';
+import { findUnityProcess, lookupUnityProcess } from '../utils/unity-process.js';
 import { prepareOwnedNodeServer } from './owned-node-server.js';
 import {
   tryDismissLaunchErrorsDialog,
@@ -147,9 +148,11 @@ export async function openProject(
   options: OpenProjectOptions,
 ): Promise<OpenProjectResult> {
   const warnings: string[] = [];
+  const isBackground = options.background === true;
   let resolvedProjectPath: string | undefined;
   let resolvedEditorPath: string | undefined;
   let resolvedVersion: string | undefined;
+  let resolvedToken: string | undefined = options.token;
 
   try {
     const { projectPath } = resolveProjectPath(options.projectPath, process.cwd());
@@ -170,24 +173,40 @@ export async function openProject(
       message: `Opening Unity project at ${projectPath}`,
     });
 
-    // Validate auth/transport BEFORE work begins so callers learn of
-    // a typo without first paying for editor-discovery I/O. The
-    // returned env is recomputed below if cloud-mode auto-detect
-    // flips keepConnected; otherwise we reuse this same map.
-    let env = buildOpenEnv(options);
-    if (options.noConnect === true && options.startServer === true) {
+    // Refuse a background launch before creating a bridge or touching a window.
+    if (isBackground) {
+      if (nodePlatform() !== 'win32') throw new Error('--background is supported only on Windows.');
+      if (options.noConnect) throw new Error('--background cannot be combined with --no-connect.');
+      if (options.startServer === false) throw new Error('--background requires a bridge. Remove --start-server false.');
+      if (options.transport === 'stdio') throw new Error('--background requires streamableHttp.');
+    }
+    let effectiveOptions = isBackground
+      ? { ...options, startServer: true, keepConnected: true }
+      : options;
+    let env = buildOpenEnv(effectiveOptions);
+    if (effectiveOptions.noConnect && effectiveOptions.startServer) {
       throw new Error('--no-connect cannot be combined with COCli-owned --start-server true.');
     }
-    if (options.transport === 'stdio' && options.startServer === true) {
+    if (effectiveOptions.transport === 'stdio' && effectiveOptions.startServer) {
       throw new Error('COCli-owned --start-server true requires streamableHttp transport.');
     }
 
-    // An existing Editor cannot receive a new launch environment. An explicit
-    // owned-server request therefore cannot be fulfilled by this invocation;
-    // fail honestly instead of starting a bridge that the Editor cannot use.
-    const existingProcess = findUnityProcess(projectPath);
+    const lookup = isBackground ? lookupUnityProcess(projectPath) : undefined;
+    if (lookup?.detectionError) throw new Error('Cannot check running Unity editors: ' + lookup.detectionError);
+    const existingProcess = lookup ? lookup.process : findUnityProcess(projectPath);
+    // A relative -projectPath or inaccessible command line can evade PID matching.
+    if (isBackground && !existingProcess && fs.existsSync(path.join(projectPath, 'Temp', 'UnityLockfile'))) {
+      throw new Error('UnityLockfile exists. Check for an open Editor before starting a background session.');
+    }
     if (existingProcess) {
-      if (options.startServer === true) {
+      if (isBackground) {
+        throw new Error(
+          `Unity is already running with this project (PID: ${existingProcess.pid}). ` +
+          'Close it and reopen with --background; background mode requires a fresh Unity Editor ' +
+          'on a new isolated Windows desktop and will not reuse, move, hide, or focus an existing window.',
+        );
+      }
+      if (effectiveOptions.startServer === true) {
         throw new Error(
           `Unity is already running with this project (PID: ${existingProcess.pid}). ` +
           'Close it and reopen with --start-server true; the running Editor cannot receive ' +
@@ -226,7 +245,12 @@ export async function openProject(
     resolvedVersion = version;
 
     // Locate editor binary (Unity Hub / common locations).
-    const editorPath = await findEditorPath(version);
+    const editorPath = options.editorPath ? path.resolve(options.editorPath) : await findEditorPath(version);
+    if (options.editorPath && (!editorPath || nodePlatform() !== 'win32' ||
+        path.basename(editorPath).toLowerCase() !== 'unity.exe' ||
+        !fs.statSync(editorPath, { throwIfNoEntry: false })?.isFile())) {
+      throw new Error('--editor-path must point to an installed Windows Unity.exe.');
+    }
 
     // Boolean signal for caller telemetry — we surface only whether
     // editor discovery succeeded, not how many editors are installed.
@@ -253,11 +277,10 @@ export async function openProject(
       version,
     });
 
-    let effectiveOptions = options;
-
-    // Explicit --start-server true means UCO owns the Node process. Establish
-    // its listener and authenticated health endpoint before Unity can attempt
-    // the plugin WebSocket connection. Tell the plugin not to start a duplicate.
+    // Explicit --start-server true (or --background default) means UCO owns
+    // the Node process. Establish its listener and authenticated health
+    // endpoint before Unity can attempt the plugin WebSocket connection. Tell
+    // the plugin not to start a duplicate.
     if (effectiveOptions.startServer === true) {
       emitProgress(options.onProgress, {
         phase: 'starting-node-server',
@@ -269,6 +292,7 @@ export async function openProject(
         ...(effectiveOptions.token ? { token: effectiveOptions.token } : {}),
         ...(effectiveOptions.auth ? { auth: effectiveOptions.auth } : {}),
       });
+      if (ownedServer.token) resolvedToken = ownedServer.token;
       effectiveOptions = {
         ...effectiveOptions,
         url: ownedServer.baseUrl,
@@ -299,39 +323,58 @@ export async function openProject(
 
     emitProgress(options.onProgress, {
       phase: 'launching-editor',
-      message: `Launching Unity Editor`,
+      message: isBackground
+        ? 'Launching Unity Editor on a new isolated Windows desktop'
+        : 'Launching Unity Editor',
       editorPath,
       projectPath,
     });
 
-    // Spawn the editor via the shared util. We capture the spawn /
-    // error events with callbacks and bridge them to the
-    // onProgress channel.
-    const child = launchEditor(editorPath, projectPath, env, {
-      onSpawn: (pid) => {
-        emitProgress(options.onProgress, {
-          phase: 'editor-launched',
-          message: `Launched Unity Editor (PID: ${pid ?? 'unknown'})`,
-          pid,
-        });
-      },
-      onError: (err) => {
-        // Don't throw out of the event listener — the caller can't
-        // catch it. Surface the warning for diagnostics.
-        warnings.push(`Editor spawn reported error: ${err.message}`);
-        // The resolved path failed to spawn (binary corrupted,
-        // wrong arch, perms revoked, …). Drop the cache so the
-        // next invocation re-resolves from Unity Hub instead of
-        // handing back the same broken path.
-        clearCachedEditorPath(version);
-      },
-    });
+    let pid: number | undefined;
+    let desktopName: string | undefined;
+    let backgroundLog: string | undefined;
 
-    // The `spawn` event fires asynchronously after `spawn(...)` returns.
-    // We wait briefly so the PID gets surfaced in the result. The
-    // child is already detached + unref'd, so this does NOT block
-    // process exit.
-    const pid = await waitForSpawn(child);
+    if (isBackground) {
+      const launched = await launchBackgroundEditor(editorPath, projectPath, env);
+      pid = launched.pid;
+      desktopName = launched.desktopName;
+      backgroundLog = launched.backgroundLog;
+      emitProgress(options.onProgress, {
+        phase: 'editor-launched',
+        message: `Launched Unity Editor on isolated Windows desktop ${desktopName} (PID: ${pid})`,
+        pid,
+        desktopName,
+      });
+    } else {
+      // Spawn the editor via the shared util. We capture the spawn /
+      // error events with callbacks and bridge them to the
+      // onProgress channel.
+      const child = launchEditor(editorPath, projectPath, env, {
+        onSpawn: (spawnedPid) => {
+          emitProgress(options.onProgress, {
+            phase: 'editor-launched',
+            message: `Launched Unity Editor (PID: ${spawnedPid ?? 'unknown'})`,
+            pid: spawnedPid,
+          });
+        },
+        onError: (err) => {
+          // Don't throw out of the event listener — the caller can't
+          // catch it. Surface the warning for diagnostics.
+          warnings.push(`Editor spawn reported error: ${err.message}`);
+          // The resolved path failed to spawn (binary corrupted,
+          // wrong arch, perms revoked, …). Drop the cache so the
+          // next invocation re-resolves from Unity Hub instead of
+          // handing back the same broken path.
+          clearCachedEditorPath(version);
+        },
+      });
+
+      // The `spawn` event fires asynchronously after `spawn(...)` returns.
+      // We wait briefly so the PID gets surfaced in the result. The
+      // child is already detached + unref'd, so this does NOT block
+      // process exit.
+      pid = await waitForSpawn(child);
+    }
 
     // Auto-dismiss the Unity "compile errors at launch" dialog if it
     // appears. The polling loop runs synchronously inside this call
@@ -342,9 +385,12 @@ export async function openProject(
     // signal fires, the no-dialog grace window elapses, or the
     // overall timeout elapses.
     //
-    // When `autoDismissLaunchErrors === false` the loop is skipped
-    // entirely; behaviour is identical to the pre-feature baseline.
-    if (options.autoDismissLaunchErrors !== false) {
+    // In background mode the interactive desktop auto-dismiss loop is
+    // skipped so we never inspect, focus, or dismiss windows on the
+    // user's desktop. When `autoDismissLaunchErrors === false` the loop
+    // is skipped entirely; behaviour is identical to the pre-feature
+    // baseline.
+    if (!isBackground && options.autoDismissLaunchErrors !== false) {
       await pollAndDismissLaunchErrors({
         timeoutMs: options.launchDismissTimeoutMs ?? 30000,
         intervalMs: options.launchDismissPollIntervalMs ?? 1500,
@@ -356,7 +402,9 @@ export async function openProject(
 
     emitProgress(options.onProgress, {
       phase: 'done',
-      message: 'Editor launched.',
+      message: isBackground
+        ? `Editor launched on isolated Windows desktop (${desktopName}).`
+        : 'Editor launched.',
     });
 
     return {
@@ -367,13 +415,17 @@ export async function openProject(
       unityVersion: version,
       projectPath,
       warnings,
+      ...(isBackground ? { background: true as const, desktopName, backgroundLog } : {}),
     };
   } catch (err: unknown) {
     const originalMessage = err instanceof Error ? err.message : String(err);
-    const withoutExplicitToken = options.token
+    let redactedMessage = options.token
       ? originalMessage.split(options.token).join('[REDACTED]')
       : originalMessage;
-    const errorObj = new Error(redactSensitiveText(withoutExplicitToken));
+    if (resolvedToken && resolvedToken !== options.token) {
+      redactedMessage = redactedMessage.split(resolvedToken).join('[REDACTED]');
+    }
+    const errorObj = new Error(redactSensitiveText(redactedMessage));
     return {
       kind: 'failure',
       success: false,

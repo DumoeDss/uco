@@ -440,6 +440,91 @@ describe('uco update unity surface', () => {
     });
   }
 
+  function embeddedFixture() {
+    const target = temporaryTarget();
+    const pkg = 'com.atelierai.unity.copilot';
+    const dir = path.join(target, 'Packages', pkg);
+    minimalUnityProject(target, 'file:./' + pkg);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"1.0.8"}');
+    fs.writeFileSync(path.join(target, 'Packages', 'packages-lock.json'), '{"keep":"user edits"}');
+    const pluginSourcePath = temporaryTarget();
+    const nugetSourcePath = temporaryTarget();
+    fs.writeFileSync(path.join(pluginSourcePath, 'package.json'), '{"version":"1.2.0"}');
+    fs.writeFileSync(path.join(nugetSourcePath, 'fixture.dll'), 'dll');
+    return { targetPath: target, pluginSourcePath, nugetSourcePath, unityOnly: true };
+  }
+
+  it('rebinds a copied record to the selected embed and verifies the actual versions', async () => {
+    const opts = embeddedFixture();
+    const source = embeddedFixture().targetPath;
+    const before = snapshotTree(source);
+    const target = opts.targetPath;
+    const record = readInstallManifest(target).manifest!;
+    record.unity.projectPath = source;
+    writeInstallManifest(target, record);
+    const saved = snapshotTree(target);
+    const preview = await runUpdate({ ...opts, dryRun: true });
+    expect(preview).toMatchObject({ kind: 'success', unity: {
+      installedVersion: '1.0.8', bundledVersion: '1.2.0', versionAfter: '1.0.8', status: 'refreshed',
+    } });
+    expect(snapshotTree(target)).toEqual(saved);
+    const result = await runUpdate(opts);
+    expect(result).toMatchObject({ kind: 'success', unity: {
+      installedVersion: '1.0.8', bundledVersion: '1.2.0', versionAfter: '1.2.0', status: 'refreshed',
+    } });
+    const after = snapshotTree(target);
+    for (const name of ['manifest.json', 'packages-lock.json']) {
+      const key = Object.keys(saved).find(k => k.endsWith('Packages/' + name))!;
+      expect(key).toBeDefined();
+      expect(after[key]).toBe(saved[key]);
+    }
+    expect(readInstallManifest(target).manifest!.unity.projectPath).toBe(target);
+    expect(snapshotTree(source)).toEqual(before);
+    expect(await runUpdate(opts)).toMatchObject({ upToDate: true, unity: { status: 'unchanged' } });
+  });
+
+  it('recovers an embedded install even if the old record only lists Skills', async () => {
+    const opts = embeddedFixture();
+    const target = opts.targetPath;
+    installAgents(target, ['cursor']);
+    const record = readInstallManifest(target).manifest!;
+    record.unity = { installed: false };
+    writeInstallManifest(target, record);
+    const skillPath = path.join(target, record.agents[0]!.skillsPath);
+    const before = snapshotTree(skillPath);
+    expect(await runUpdate({ ...opts, force: true })).toMatchObject({ kind: 'success', agents: [],
+      unity: { status: 'refreshed' } });
+    expect(snapshotTree(skillPath)).toEqual(before);
+    expect(readInstallManifest(target).manifest!.unity.installed).toBe(true);
+  });
+
+  it('refuses a locked project or a downgrade without restamping even a legacy install', async () => {
+    const opts = embeddedFixture();
+    const target = opts.targetPath;
+    fs.unlinkSync(installManifestPath(target));
+    fs.mkdirSync(path.join(target, 'Temp'));
+    const lock = path.join(target, 'Temp', 'UnityLockfile');
+    fs.writeFileSync(lock, '');
+    const before = snapshotTree(target);
+    expect(await runUpdate(opts)).toMatchObject({ kind: 'failure', error: { message: expect.stringContaining('Close Unity') } });
+    expect(snapshotTree(target)).toEqual(before);
+    fs.unlinkSync(lock);
+    fs.writeFileSync(path.join(opts.pluginSourcePath, 'package.json'), '{"version":"1.0.7"}');
+    expect(await runUpdate(opts)).toMatchObject({ kind: 'failure', error: { message: expect.stringContaining('downgrade') } });
+    expect(fs.existsSync(installManifestPath(target))).toBe(false);
+  });
+
+  it('respects an external source even with a stale bundle record', async () => {
+    const opts = embeddedFixture();
+    const target = opts.targetPath;
+    fs.writeFileSync(path.join(target, 'Packages', 'manifest.json'),
+      '{"dependencies":{"com.atelierai.unity.copilot":"1.1.0"}}');
+    const before = snapshotTree(target);
+    expect(await runUpdate(opts)).toMatchObject({ kind: 'failure', error: { message: expect.stringContaining('user-managed') } });
+    expect(snapshotTree(target)).toEqual(before);
+  });
+
   it('skips a user-managed source with a note naming it', async () => {
     const target = temporaryTarget();
     minimalUnityProject(target, 'file:C:/dev/my-fork');

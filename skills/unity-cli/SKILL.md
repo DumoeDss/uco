@@ -7,6 +7,10 @@ description: Operate Unity's official unity CLI directly or through uco lifecycl
 
 Use raw `unity` for the complete official surface and uco for its bounded installation/lifecycle/build/test wrappers. These operations do not require a uco runtime ping. The official CLI is beta, so `unity <command> --help` is authoritative when examples drift.
 
+## Background agent work on Windows
+
+For unattended live Editor work, prefer `uco open <project> --background --editor-path <Unity.exe>` when supported by `uco open --help`. Record the returned Editor PID and log. Check `uco --project <project> status` and wait for the plugin to be ready. Leave existing interactive Editors alone. If the user requests background isolation, do not fall back to a visible launch. An agent-created saved and idle instance can be closed with `uco --project <project> close <project> --confirm --timeout-seconds 90` after verifying its PID. A blocked close requires investigation.
+
 ## Command ownership
 
 | Need | Command family |

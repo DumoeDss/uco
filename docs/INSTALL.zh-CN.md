@@ -73,16 +73,27 @@ uco init                            # 把三个 uco Skills 装进 ./.claude/skil
 
 ### 4.2.1 升级已安装目标
 
-升级 uco 包本身之后（`npm i -g @atelierai/uco@latest`），用一条命令刷新 uco 装进目标的所有内容：
+每个工程的嵌入式插件都在自己的 `Packages/com.atelierai.unity.copilot` 目录中。全局 CLI、工程安装记录和磁盘上的插件可能有三个不同版本。先保存场景并退出目标工程的 Unity。首次从 1.0.x 或 1.1.0 迁移时，先更新全局 CLI，再逐个刷新工程。
 
 ```bash
-uco update [目标目录]               # 默认：当前目录
-# uco update --dry-run              # 只打印计划改动，不写入
-# uco update --force                # 即使内容一致也重新生成所有已记录助手
-# uco update --skip-unity           # 不动 Unity 插件包与 NuGet DLL
+npm install -g @atelierai/uco@latest --registry=https://registry.npmjs.org/
+uco --version
+uco --project ./MyProject --json update --unity-only --dry-run
+uco --project ./MyProject update --unity-only
+uco --project ./MyProject --json update --unity-only --offline --dry-run
 ```
 
-`uco update` 依照 install manifest 刷新：每个已安装助手的 Skills 和共享的 `.uco/agent-runtime`（按内容差异驱动——无需运行中的 Unity Editor，且 `setup-skills` 产出的 live 工具目录不会被回退）；对 bundle 来源的安装，把 Unity 插件包与 NuGet DLL 作为**一套匹配集**整体重刷（旧 DLL 导致的 CS0246 编译错误不可能经 uco 发生）。命令幂等——紧接着再跑一次会输出 `Already up to date.`；绝不会自动安装未记录的助手（新检测到的助手目录只以提示形式出现，指向 `uco init --agent <id>`）。早于 manifest 的存量安装会在首次 update 时自动迁移。
+验收时看 JSON 的 `cliVersion` 和 `unity` 内的 `installedVersion`（运行前磁盘版本）、`bundledVersion`（随 CLI 分发的版本）、`versionAfter`（运行后磁盘版本）。预演时前后两项磁盘版本相同。实际更新后再预演，`unity.status` 应为 `unchanged`，磁盘版本应与包内版本相同。`versionBefore` 来源于安装记录，不能用来证明插件版本。重新打开 Unity 后等待编译完成，再用 `uco --project ./MyProject ping` 检查连接。
+
+| 使用场景 | 命令与行为 |
+| --- | --- |
+| 从 1.2.0 开始跟进最新正式版 | 在工程根目录运行 `uco update --latest --unity-only`。显式允许从 npm 官方源安装更新的全局 CLI，随后由经过版本校验的新 CLI 刷新所选工程。查询失败就报错。加 `--dry-run` 时若有新版，仅报告全局升级计划，实际文件差异由新版本计算。 |
+| 只使用本地包 | `uco update --offline --unity-only` 完全跳过联网检查。普通 `uco update` 尝试查询版本提示，刷新来源仍为本机 CLI。 |
+| 选择目标 | 优先使用 `uco update ./MyProject` 指定的位置参数，其次使用 `--project`，最后采用当前目录向上找到的工程根目录。复制来的安装记录即使保留旧工程的绝对路径，也不会把插件写回旧工程。 |
+| 保留其他工作 | `--unity-only` 更新嵌入式插件和配套 NuGet DLL，保留现有嵌入式工程的 manifest、锁文件、用户配置及助手文件。`--skip-unity` 只更新助手。两者互斥。 |
+| 刷新整个安装 | `uco update` 刷新已登记助手的 Skills、共享运行时和受管插件，保留实时工具目录。`--force` 允许重刷内容一致的文件。缺安装记录的旧工程可根据本地嵌入依赖重建记录。 |
+
+嵌入式插件从 1.2.0 起不再自动弹升级框。手动检查走 npm，按钮提供可复制命令，复制时保留现有连接。通过 OpenUPM 安装的插件使用 Unity 包管理器升级。Git 或外部本地包须在其来源更新。若工程被占用、目标版本更高或写入后校验失败，命令会报错退出。先检查目标路径、关闭编辑器、确认本机 CLI 版本，再重试。保留本地定制的插件应先备份，受管插件目录会被镜像同步。
 
 ### 4.3 接入一个 Unity 项目
 

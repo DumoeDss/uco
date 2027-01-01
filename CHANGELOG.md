@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 - 2027-01-01
+
+- `update` honors the positional path, `--project` and nested working directories. It reports the actual embedded version and verifies both the plugin and DLLs after refreshing.
+- Use `update --latest --unity-only` to upgrade the global CLI and refresh an existing embedded package without touching Skills or package resolution. Use `--offline` with a local bundle.
+- Copied install records cannot redirect plugin writes. Locked projects, downgrades and incomplete updates report failures.
+- Embedded plugin updates are manual. The Editor offers a copyable CLI command and leaves the running bridge connected. Registry updates still use OpenUPM.
+- Preserve Unity's synchronization context during background dispatch.
+
+- Windows `open --background` starts the full Editor on a separate desktop. `--editor-path` accepts a specific Unity.exe. Launch and status report a per-session log.
+- Reuse plugin-migrated project descriptors when reopening. Run Windows process lookup without a console window.
+- `close --confirm` supports a bound one-use confirmation and waits through plugin disconnect during normal shutdown. The saved-and-idle checks remain active.
+
 ## 1.1.0 - 2026-10-12
 
 Version numbers now match the Unity plugin: uco 1.1.0 ships plugin 1.1.0.

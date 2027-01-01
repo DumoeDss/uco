@@ -27,7 +27,10 @@ export interface UnityConnectionConfig {
 }
 
 function getConfigPath(projectPath: string): string {
-  return path.join(projectPath, CONFIG_RELATIVE_PATH);
+  // The 1.1 plugin migrates the original descriptor on first startup.
+  // Match the REST resolver so a second open can reuse its running server.
+  const current = path.join(projectPath, 'UserSettings', 'uco-config.json');
+  return fs.existsSync(current) ? current : path.join(projectPath, CONFIG_RELATIVE_PATH);
 }
 
 export interface AtomicConfigWriteDependencies {
@@ -81,7 +84,7 @@ export function createDefaultConfig(projectPath: string): UnityConnectionConfig 
 }
 
 /**
- * Read the AI-Game-Developer-Config.json from a Unity project.
+ * Read the active connection descriptor from a Unity project.
  * Returns null if the file doesn't exist.
  */
 export function readConfig(projectPath: string): UnityConnectionConfig | null {
@@ -101,7 +104,7 @@ export function readConfig(projectPath: string): UnityConnectionConfig | null {
 }
 
 /**
- * Write the AI-Game-Developer-Config.json to a Unity project.
+ * Write the active connection descriptor to a Unity project.
  * Creates the UserSettings directory if needed.
  */
 export function writeConfig(

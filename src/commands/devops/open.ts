@@ -16,6 +16,8 @@ import { MAX_TIMER_MILLISECONDS, parseBoundedInteger } from '../../util/timeout.
 
 interface OpenOpts {
   unity?: string;
+  editorPath?: string;
+  connect?: boolean;
   noConnect?: boolean;
   url?: string;
   token?: string;
@@ -24,6 +26,7 @@ interface OpenOpts {
   tools?: string;
   transport?: string;
   startServer?: string;
+  background?: boolean;
   noAutoDismissLaunchErrors?: boolean;
   launchDismissTimeoutMs?: string;
   launchDismissPollIntervalMs?: string;
@@ -42,6 +45,8 @@ export function registerOpen(program: Command): void {
     .option('--tools <list>', 'Comma-separated tool IDs to enable (UNITY_COPILOT_TOOLS)')
     .option('--transport <kind>', 'Transport: streamableHttp | stdio')
     .option('--start-server <bool>', 'true: start/verify a uco-owned bridge before Unity; false: disable Unity-side auto-start')
+    .option('--editor-path <path>', 'Use a specific Windows Unity.exe without probing Unity Hub')
+    .option('--background', 'Launch windowed Unity on a new isolated Windows desktop without switching (Windows only)')
     .option('--no-auto-dismiss-launch-errors', 'Disable auto-dismiss of the "compile errors at launch" dialog')
     .option('--launch-dismiss-timeout-ms <ms>', `Launch-error dismiss timeout in milliseconds (default: 30000; range: 1-${MAX_TIMER_MILLISECONDS})`, '30000')
     .option('--launch-dismiss-poll-interval-ms <ms>', `Launch-error dismiss poll interval in milliseconds (default: 1500; range: 1-${MAX_TIMER_MILLISECONDS})`, '1500')
@@ -86,10 +91,11 @@ export function registerOpen(program: Command): void {
           code: 'invalid-interval',
         });
 
+        const noConnect = opts.noConnect === true || opts.connect === false;
         const result = await openProject({
           projectPath,
           ...(opts.unity ? { unityVersion: opts.unity } : {}),
-          noConnect: Boolean(opts.noConnect),
+          noConnect,
           ...(opts.url ? { url: opts.url } : {}),
           ...(opts.token ? { token: opts.token } : {}),
           ...(auth ? { auth } : {}),
@@ -97,6 +103,8 @@ export function registerOpen(program: Command): void {
           ...(opts.tools ? { tools: opts.tools } : {}),
           ...(transport ? { transport } : {}),
           ...(startServer !== undefined ? { startServer } : {}),
+          ...(opts.editorPath ? { editorPath: opts.editorPath } : {}),
+          ...(opts.background ? { background: true } : {}),
           autoDismissLaunchErrors: !opts.noAutoDismissLaunchErrors,
           launchDismissTimeoutMs,
           launchDismissPollIntervalMs,

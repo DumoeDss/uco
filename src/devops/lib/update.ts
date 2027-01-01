@@ -39,6 +39,7 @@ import { UCO_UNITY_PACKAGE_ID } from '../utils/manifest.js';
 import { resolveDefaultNugetSource, resolveDefaultPluginSource } from '../utils/vendor.js';
 import { installAll, nugetSurfaceDiffers, pluginSurfaceDiffers } from './install.js';
 import type { InstallAllOptions } from './types.js';
+import { isNewerVersion } from '../utils/semver.js';
 import { emitProgress } from './progress.js';
 import type { ProgressCallback } from './types.js';
 
@@ -51,6 +52,8 @@ export interface UpdateOptions {
   force?: boolean;
   /** Skip the entire Unity toolchain surface. */
   skipUnity?: boolean;
+  /** Refresh only the embedded Unity package and DLLs, leaving agent files alone. */
+  unityOnly?: boolean;
   /**
    * Test seam: override the bundle's plugin package source and NuGet folder
    * (defaults: the uco package's vendor/ directory, dev workspace fallback).
@@ -78,6 +81,9 @@ export interface RuntimeRefreshReport {
 }
 
 export interface UnityRefreshReport {
+  installedVersion?: string;
+  bundledVersion?: string;
+  versionAfter?: string;
   status: 'refreshed' | 'unchanged' | 'skipped' | 'failed';
   detail: string;
   warnings: string[];
@@ -137,7 +143,8 @@ export async function runUpdate(opts: UpdateOptions): Promise<UpdateResult> {
 
     // A dry run computes the seed in memory (so the plan can report the
     // would-be migration) but must not persist anything — including the seed.
-    const state = readOrSeedInstallManifest(target, { persist: !dryRun });
+    if (opts.unityOnly && opts.skipUnity) throw new Error('Cannot combine --unity-only and --skip-unity.');
+    const state = readOrSeedInstallManifest(target, { persist: false });
     warnings.push(...state.warnings);
     if (state.manifest === undefined) {
       return {
@@ -151,6 +158,25 @@ export async function runUpdate(opts: UpdateOptions): Promise<UpdateResult> {
       };
     }
     const manifest = state.manifest;
+    const dependency = readPluginDependency(target);
+    const embedded = dependency !== undefined && inferUnitySource(dependency) === UNITY_SOURCE_BUNDLE;
+    // A checkout can contain a stale absolute projectPath from another machine or worktree.
+    // Never write to another project on the strength of a copied install record.
+    if (!opts.skipUnity && (embedded || manifest.unity.installed)) {
+      if (manifest.unity.projectPath && path.resolve(manifest.unity.projectPath) !== target) {
+        if (!embedded && !fs.existsSync(path.join(target, 'Packages', UCO_UNITY_PACKAGE_ID, 'package.json'))) {
+          throw new Error('The install record points outside this target. Run uco install in the intended Unity project.');
+        }
+        warnings.push('Ignoring the old Unity path in the copied install record. Using the selected project.');
+      }
+      if (embedded && !manifest.unity.installed) {
+        manifest.unity = { installed: true, projectPath: target, source: UNITY_SOURCE_BUNDLE };
+        state.seeded = true;
+      }
+    }
+    if (opts.unityOnly && !manifest.unity.installed) {
+      throw new Error('No managed Unity package found. Run uco install for the intended project first.');
+    }
     const manifestRecordPath = installManifestPath(target);
     const versionBefore = manifest.ucoVersion;
     const versionAfter = getUcoVersion();
@@ -181,15 +207,28 @@ export async function runUpdate(opts: UpdateOptions): Promise<UpdateResult> {
       };
     }
 
+    // Check and refresh Unity before writing Skills. Locked projects must fail without side effects.
+    const installedDir = path.join(target, 'Packages', UCO_UNITY_PACKAGE_ID);
+    const installedVersion = readPackageVersion(installedDir);
+    const bundledVersion = readPackageVersion(opts.pluginSourcePath ?? resolveDefaultPluginSource());
+    const unity = await refreshUnitySurface(target, manifest, opts, warnings, installedVersion, bundledVersion);
+    unity.installedVersion = installedVersion;
+    unity.bundledVersion = bundledVersion;
+    unity.versionAfter = dryRun ? installedVersion : readPackageVersion(installedDir);
+    if (unity.status === 'failed' || (opts.unityOnly && unity.status === 'skipped')) {
+      return { kind: 'failure', success: false, targetPath: target, warnings,
+        error: new Error('Unity plugin was not updated at ' + target + ': ' + unity.detail) };
+    }
+
     // --- 1 + 2: per-agent Skills refresh and the (single) runtime refresh ---
-    const liveCatalogInstalled = fs.existsSync(path.join(target, LIVE_CATALOG_MARKER));
-    const tools = loadToolsFromManifest(resolvePluginManifestPath());
+    const liveCatalogInstalled = !opts.unityOnly && fs.existsSync(path.join(target, LIVE_CATALOG_MARKER));
+    const tools = opts.unityOnly ? [] : loadToolsFromManifest(resolvePluginManifestPath());
     const primary = manifest.agents[0];
     const runtimeSkillsPath = primary?.skillsPath;
 
     const agentReports: AgentRefreshReport[] = [];
     let runtimeWrittenFiles = 0;
-    for (const entry of manifest.agents) {
+    for (const entry of opts.unityOnly ? [] : manifest.agents) {
       const agent = getAgentById(entry.id);
       if (!agent) continue; // the tolerant reader already dropped unknown ids
       try {
@@ -243,16 +282,13 @@ export async function runUpdate(opts: UpdateOptions): Promise<UpdateResult> {
         };
       }
     } else {
-      const changed = runtimeWrittenFiles > 0 || opts.force === true;
+      const changed = !opts.unityOnly && (runtimeWrittenFiles > 0 || opts.force === true);
       runtime = {
         status: changed ? 'updated' : 'unchanged',
         changedFileCount: runtimeWrittenFiles,
         liveCatalogPreserved: false,
       };
     }
-
-    // --- 3: Unity toolchain refresh (matched set) ---
-    const unity = await refreshUnitySurface(target, manifest, opts, warnings);
 
     // --- New-agent advisory (never auto-adds) ---
     const installedIds = new Set(manifest.agents.map((entry) => entry.id));
@@ -283,19 +319,23 @@ export async function runUpdate(opts: UpdateOptions): Promise<UpdateResult> {
     // source (no plugin dependency on disk), nothing is persisted and the
     // inference simply re-runs next time.
     const inferredUnitySource = manifest.unity.installed && manifest.unity.source === undefined
-      ? inferUnitySourceFromProject(manifest.unity.projectPath ?? target)
+      ? inferUnitySourceFromProject(target)
       : undefined;
 
     // --- Restamp the manifest after a run that wrote something ---
     let restamped = manifest;
-    if (!dryRun && (!upToDate || inferredUnitySource !== undefined)) {
+    const rebound = !opts.skipUnity && manifest.unity.installed && manifest.unity.projectPath !== target;
+    const refreshFailed = agentReports.some(a => a.status === 'failed') || runtime.status === 'failed';
+    if (!dryRun && !refreshFailed && (state.seeded || rebound || !upToDate || inferredUnitySource !== undefined)) {
       restamped = {
         ...manifest,
         ucoVersion: versionAfter,
         updatedAt: new Date().toISOString(),
-        ...(inferredUnitySource !== undefined
-          ? { unity: { ...manifest.unity, source: inferredUnitySource } }
-          : {}),
+        unity: {
+          ...manifest.unity,
+          ...(inferredUnitySource !== undefined ? { source: inferredUnitySource } : {}),
+          ...(rebound ? { projectPath: target } : {}),
+        },
       };
       try {
         writeInstallManifest(target, restamped);
@@ -355,11 +395,20 @@ function inferUnitySourceFromProject(projectPath: string): string | undefined {
   return dependency !== undefined ? inferUnitySource(dependency) : undefined;
 }
 
+function readPackageVersion(dir: string): string | undefined {
+  try {
+    const value: unknown = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+    return typeof value === 'string' ? value : undefined;
+  } catch { return undefined; }
+}
+
 async function refreshUnitySurface(
   target: string,
   manifest: InstallManifest,
   opts: UpdateOptions,
   warnings: string[],
+  installedVersion?: string,
+  bundledVersion?: string,
 ): Promise<UnityRefreshReport> {
   if (!manifest.unity.installed) {
     return { status: 'skipped', detail: 'no Unity toolchain recorded in the install manifest', warnings: [] };
@@ -368,10 +417,10 @@ async function refreshUnitySurface(
     return { status: 'skipped', detail: '--skip-unity', warnings: [] };
   }
 
-  const unityProjectPath = path.resolve(manifest.unity.projectPath ?? target);
-  // Resolve the source deterministically: the recorded value, or a one-shot
-  // inference from the package manifest when the field is absent.
-  const source = manifest.unity.source ?? inferUnitySourceFromProject(unityProjectPath);
+  const unityProjectPath = target;
+  // The current dependency takes precedence over a potentially copied record.
+  const onDisk = inferUnitySourceFromProject(unityProjectPath);
+  const source = onDisk ?? manifest.unity.source;
   if (source === undefined) {
     return {
       status: 'skipped',
@@ -389,13 +438,32 @@ async function refreshUnitySurface(
 
   const pluginSourcePath = opts.pluginSourcePath ?? resolveDefaultPluginSource();
   const stagedNugetPath = opts.nugetSourcePath ?? resolveDefaultNugetSource();
+  for (const dir of ['Packages', 'Packages/' + UCO_UNITY_PACKAGE_ID, 'Assets', 'Assets/Plugins', 'Assets/Plugins/NuGet']) {
+    if (fs.lstatSync(path.join(target, dir), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Refusing to refresh a linked Unity directory: ' + dir + '. Update the package at its source.');
+    }
+  }
   const embedSource = { kind: 'embed' as const, sourcePath: pluginSourcePath };
 
   // Matched-set heal: refresh when EITHER surface drifted from the bundle.
-  const pluginChanged = pluginSurfaceDiffers(unityProjectPath, embedSource);
+  const preserveResolution = (opts.unityOnly === true || onDisk === undefined)
+    && fs.existsSync(path.join(target, 'Packages', UCO_UNITY_PACKAGE_ID, 'package.json'));
+  const pluginChanged = pluginSurfaceDiffers(unityProjectPath, embedSource, preserveResolution);
   const nugetChanged = nugetSurfaceDiffers(stagedNugetPath, unityProjectPath);
   if (!pluginChanged && !nugetChanged && opts.force !== true) {
     return { status: 'unchanged', detail: 'plugin and NuGet set already match the current uco bundle', warnings: [] };
+  }
+
+  if (installedVersion && bundledVersion && isNewerVersion(bundledVersion, installedVersion)) {
+    throw new Error('Refusing to downgrade the embedded plugin from ' + installedVersion + ' to ' + bundledVersion +
+      '. Upgrade the CLI with npm install -g @atelierai/uco@latest first.');
+  }
+  if (!fs.existsSync(path.join(pluginSourcePath, 'package.json')) || !fs.existsSync(stagedNugetPath) ||
+      !fs.readdirSync(stagedNugetPath).some(file => file.toLowerCase().endsWith('.dll'))) {
+    throw new Error('The uco bundle is incomplete. Reinstall @atelierai/uco before updating the project.');
+  }
+  if (!opts.dryRun && fs.existsSync(path.join(target, 'Temp', 'UnityLockfile'))) {
+    throw new Error('Close Unity for ' + target + ' before updating the embedded plugin, then retry uco update.');
   }
 
   // The Unity refresh never stages a tool server, so `skipServer: true` is
@@ -410,6 +478,7 @@ async function refreshUnitySurface(
     stagedNugetPath,
     dryRun: opts.dryRun === true,
     refresh: true,
+    preserveResolution,
     skipConfig: true, // UserSettings config is preserved byte-for-byte.
     skipServer: true,
     ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
@@ -422,6 +491,10 @@ async function refreshUnitySurface(
       detail: result.error.message,
       warnings: result.warnings,
     };
+  }
+  if (!opts.dryRun && (pluginSurfaceDiffers(target, embedSource, preserveResolution) ||
+      nugetSurfaceDiffers(stagedNugetPath, target))) {
+    throw new Error('Unity package verification failed after copying. Close the Editor and retry uco update.');
   }
   return {
     status: 'refreshed',
